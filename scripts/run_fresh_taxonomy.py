@@ -23,7 +23,7 @@ DEFAULT_INPUT = ROOT / "data/private/fresh_taxonomy_v2_20.jsonl"
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", default=str(DEFAULT_INPUT))
-    parser.add_argument("--prompt-version", default="taxonomy-v2a", choices=("taxonomy-v2a", "taxonomy-v2b", "taxonomy-v2c"))
+    parser.add_argument("--prompt-version", default="taxonomy-v2a", choices=("triage-v1", "taxonomy-v2a", "taxonomy-v2b", "taxonomy-v2c"))
     parser.add_argument("--case-ids", nargs="+", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--confirm-dataset-sha256", required=True)

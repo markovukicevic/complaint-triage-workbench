@@ -45,7 +45,7 @@ The project is informed by the Consumer Financial Protection Bureau's [Consumer 
 
 ## Privacy and cost
 
-Text is sent to OpenRouter only after the user clicks **Analyse complaint**. Do not paste names, full account numbers, or other sensitive information. The app keeps the current case in Streamlit session memory; it does not persist it on the server. OpenRouter usage may incur charges. Automated checks use fictional examples and do not make live model calls.
+Text is sent to OpenRouter only after the user clicks **Analyse complaint** and the local consumer-finance scope check accepts the input. Clearly unrelated or context-free text is stopped locally and is not sent to the model. Do not paste names, full account numbers, or other sensitive information. The app keeps the current case in Streamlit session memory; it does not persist it on the server. OpenRouter usage may incur charges. Automated checks use fictional examples and do not make live model calls.
 
 ## Technical choices
 

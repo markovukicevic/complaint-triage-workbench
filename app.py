@@ -8,6 +8,7 @@ from typing import Any
 import streamlit as st
 from dotenv import load_dotenv
 from model_service import ModelCallError, analyze_with_model
+from scope_gate import ScopeStatus, assess_consumer_finance_scope
 from span_evidence_service import SpanEvidenceCallError, extract_span_evidence
 
 from triage import (
@@ -45,8 +46,14 @@ def clear_review_export() -> None:
 
 
 def clear_case_outputs() -> None:
-    for key in ("triage_result", "triage_complaint", "reviewed_record", "review_category", "review_summary", "review_requested", "review_facts", "review_missing", "review_evidence", "review_uncertainty"):
+    for key in ("triage_result", "triage_complaint", "reviewed_record"):
         st.session_state.pop(key, None)
+    for key in [key for key in st.session_state if key.startswith("review_")]:
+        st.session_state.pop(key, None)
+
+
+def review_widget_key(revision: int, field: str) -> str:
+    return f"review_{revision}_{field}"
 
 
 def update_example() -> None:
@@ -63,10 +70,10 @@ def show_list_editor(title: str, values: list[str], key: str) -> list[str]:
 
 st.set_page_config(page_title="Complaint Triage Workbench", page_icon="🧾", layout="wide")
 st.title("Complaint Triage Workbench")
-st.caption("AI-assisted first review of consumer complaints. A human reviewer checks every suggestion.")
+st.caption("AI-assisted first review of consumer-finance complaints. A human reviewer checks every suggestion.")
 
 with st.expander("About this prototype and your text", expanded=True):
-    st.write("This portfolio prototype analyses complaint text and suggests one of five issue groups. It does not contact a company, determine whether a claim is true, or make a case decision.")
+    st.write("This portfolio prototype analyses consumer-finance complaint text. Its current category taxonomy is narrow, so valid financial complaints outside those categories are sent to Manual review. It does not contact a company, determine whether a claim is true, or make a case decision.")
     st.warning("When you click **Analyse complaint**, the text is sent to OpenRouter for GLM 5.3 Flash processing. Avoid pasting names, account numbers, or other sensitive details. The app does not save pasted text to disk; the current result remains in this browser session until cleared or the session ends. Model/API charges may apply.")
 
 try:
@@ -92,7 +99,13 @@ complaint = st.text_area(
 if len(complaint) > MAX_COMPLAINT_CHARS:
     st.error(f"Please shorten the complaint to {MAX_COMPLAINT_CHARS:,} characters.")
 
-if st.button("Analyse complaint", type="primary", disabled=not complaint.strip() or len(complaint) > MAX_COMPLAINT_CHARS):
+scope = assess_consumer_finance_scope(complaint.strip()) if complaint.strip() else None
+if scope and scope.status == ScopeStatus.OUT_OF_SCOPE:
+    st.warning("This prototype accepts consumer-finance complaints only. Please describe a bank, account, card, fee, payment, transfer, loan, credit report, or suspected financial fraud. This text was not sent to the model.")
+elif scope and scope.status == ScopeStatus.NEEDS_CONTEXT:
+    st.info("Please add consumer-finance context before analysis—for example, the bank or company, account, card, fee, payment, transfer, loan, credit report, or suspected financial fraud. This text was not sent to the model.")
+
+if st.button("Analyse complaint", type="primary", disabled=not complaint.strip() or len(complaint) > MAX_COMPLAINT_CHARS or (scope is not None and scope.status != ScopeStatus.IN_SCOPE)):
     clear_case_outputs()
     with st.spinner("Analysing with GLM 5.3 Flash via OpenRouter…"):
         try:
@@ -107,6 +120,8 @@ if st.button("Analyse complaint", type="primary", disabled=not complaint.strip()
                     mode_warning = "Span evidence extraction failed; the inline model evidence was retained."
                     selected_mode = "inline-fallback"
             st.session_state["triage_result"] = _analysis_to_state(result, complaint.strip(), selected_mode)
+            st.session_state["analysis_revision"] = int(st.session_state.get("analysis_revision", 0)) + 1
+            st.session_state["triage_result"]["review_revision"] = st.session_state["analysis_revision"]
             if mode_warning:
                 st.session_state["triage_result"]["evidence_mode_warning"] = mode_warning
             st.session_state["triage_complaint"] = complaint.strip()
@@ -144,6 +159,7 @@ if st.button("Analyse complaint", type="primary", disabled=not complaint.strip()
 state = st.session_state.get("triage_result")
 if state:
     model_data = state["analysis"]
+    review_revision = int(state.get("review_revision", 0))
     st.divider()
     st.subheader("Review the draft")
     raw_category = state.get("original_model_category", model_data["issue_category"])
@@ -174,17 +190,17 @@ if state:
             "Issue category",
             categories,
             index=categories.index(model_data["issue_category"]),
-            key="review_category",
+            key=review_widget_key(review_revision, "category"),
             on_change=clear_review_export,
         )
         current_category = IssueCategory(chosen_category)
         st.text_input("Suggested queue (determined by category)", value=queue_for(current_category), disabled=True)
-        summary = st.text_area("Summary", value=model_data["summary"], key="review_summary", height=120, on_change=clear_review_export)
-        requested = st.text_area("Requested outcome", value=model_data["requested_outcome"], key="review_requested", height=80, on_change=clear_review_export)
-        key_facts = show_list_editor("Key facts (one per line)", model_data["key_facts"], "review_facts")
-        missing = show_list_editor("Missing information (one per line)", model_data["missing_information"], "review_missing")
-        evidence = show_list_editor("Evidence excerpts (one per line; exact quotes only)", model_data["evidence"], "review_evidence")
-        uncertainty = st.text_area("Uncertainty or reason for manual review", value=model_data["uncertainty_reason"], key="review_uncertainty", height=70, on_change=clear_review_export)
+        summary = st.text_area("Summary", value=model_data["summary"], key=review_widget_key(review_revision, "summary"), height=120, on_change=clear_review_export)
+        requested = st.text_area("Requested outcome", value=model_data["requested_outcome"], key=review_widget_key(review_revision, "requested"), height=80, on_change=clear_review_export)
+        key_facts = show_list_editor("Key facts (one per line)", model_data["key_facts"], review_widget_key(review_revision, "facts"))
+        missing = show_list_editor("Missing information (one per line)", model_data["missing_information"], review_widget_key(review_revision, "missing"))
+        evidence = show_list_editor("Evidence excerpts (one per line; exact quotes only)", model_data["evidence"], review_widget_key(review_revision, "evidence"))
+        uncertainty = st.text_area("Uncertainty or reason for manual review", value=model_data["uncertainty_reason"], key=review_widget_key(review_revision, "uncertainty"), height=70, on_change=clear_review_export)
 
     for problem in state.get("grounding_problems", []):
         st.warning(problem + " The case was sent to manual review.")
@@ -195,7 +211,7 @@ if state:
     if current_category == IssueCategory.MANUAL_REVIEW and not uncertainty.strip():
         st.info("Add a short reason, or keep the case flagged for manual review.")
 
-    review_choice = st.radio("Reviewer decision", ["Pending", "Accepted", "Corrected", "Needs review"], horizontal=True, index=0, on_change=clear_review_export)
+    review_choice = st.radio("Reviewer decision", ["Pending", "Accepted", "Corrected", "Needs review"], horizontal=True, index=0, key=review_widget_key(review_revision, "decision"), on_change=clear_review_export)
     missing_supported_evidence = not evidence and current_category != IssueCategory.MANUAL_REVIEW and review_choice != "Needs review"
     if missing_supported_evidence:
         st.warning("Keep at least one exact evidence excerpt for a case marked as accepted or corrected.")

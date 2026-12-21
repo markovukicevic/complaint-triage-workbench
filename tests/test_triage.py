@@ -453,9 +453,9 @@ class TriageTests(unittest.TestCase):
         self.assertTrue(any(item == "Model category: Payment or billing process" for item in captions))
         self.assertTrue(any("Evidence check: 1 of 1" in item for item in captions))
         self.assertTrue(any("Final system routing: Payment servicing" in item for item in [entry.value for entry in app.info]))
-        app.selectbox(key="review_category").select(IssueCategory.FEES_INTEREST.value).run()
+        app.selectbox(key="review_0_category").select(IssueCategory.FEES_INTEREST.value).run()
         self.assertEqual(app.text_input[0].value, "Fees and interest")
-        app.text_area(key="review_summary").set_value("Reviewer corrected the payment summary.").run()
+        app.text_area(key="review_0_summary").set_value("Reviewer corrected the payment summary.").run()
         app.radio[0].set_value("Needs review").run()
         app.button[1].click().run()
         exported = app.session_state["reviewed_record"]
@@ -467,6 +467,49 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(exported["result_schema_version"], 2)
         self.assertEqual(exported["original_model_category"], IssueCategory.PAYMENT_BILLING.value)
         self.assertEqual(exported["evidence_validation"]["valid_count"], 1)
+
+    def test_new_analysis_revision_resets_all_review_fields(self):
+        first = ComplaintAnalysis(
+            issue_category=IssueCategory.MANUAL_REVIEW,
+            summary="The consumer reports that their car was stolen.",
+            requested_outcome="",
+            key_facts=["Car theft reported."],
+            missing_information=[],
+            evidence=[],
+            uncertainty_reason="Outside the credit-card scope.",
+        )
+        second = ComplaintAnalysis(
+            issue_category=IssueCategory.MANUAL_REVIEW,
+            summary="The consumer reports that their cat was stolen.",
+            requested_outcome="",
+            key_facts=["Cat theft reported."],
+            missing_information=[],
+            evidence=[],
+            uncertainty_reason="Outside the credit-card scope.",
+        )
+        app = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=10)
+        app.session_state["triage_result"] = {
+            "analysis": first.model_dump(mode="json"),
+            "queue": "Manual review",
+            "review_status": "pending",
+            "grounding_problems": [],
+            "review_revision": 1,
+        }
+        app.session_state["triage_complaint"] = "my car was stolen"
+        app.run()
+        self.assertEqual(app.text_area(key="review_1_summary").value, first.summary)
+
+        app.session_state["triage_result"] = {
+            "analysis": second.model_dump(mode="json"),
+            "queue": "Manual review",
+            "review_status": "pending",
+            "grounding_problems": [],
+            "review_revision": 2,
+        }
+        app.session_state["triage_complaint"] = "my cat was stolen"
+        app.run()
+        self.assertEqual(app.text_area(key="review_2_summary").value, second.summary)
+        self.assertEqual(app.text_area(key="review_2_facts").value, "Cat theft reported.")
 
     def test_changing_input_clears_stale_analysis_and_export(self):
         complaint = "I paid $75 on June 4, but the payment is missing."
@@ -504,6 +547,17 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(len(app.button), 1)
         self.assertTrue(app.button[0].disabled is False)
         self.assertEqual(len(app.get("success")), 0)
+
+    def test_ui_rejects_clearly_unrelated_text_before_model_analysis(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=10).run()
+        app.text_area(key="complaint_input").set_value("My cat was stolen.").run()
+        self.assertTrue(app.button[0].disabled)
+        self.assertTrue(any("not sent to the model" in item.value for item in app.warning))
+
+    def test_ui_accepts_broader_consumer_finance_text(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=10).run()
+        app.text_area(key="complaint_input").set_value("My bank account was charged an overdraft fee.").run()
+        self.assertFalse(app.button[0].disabled)
 
 
 if __name__ == "__main__":
