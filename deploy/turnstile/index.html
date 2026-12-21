@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+    <style>html,body{margin:0;background:transparent;font:14px sans-serif}</style>
+  </head>
+  <body>
+    <div id="widget"></div>
+    <script>
+      let rendered = false;
+      function send(type, value) {
+        window.parent.postMessage({isStreamlitMessage:true, type, value}, "*");
+      }
+      function renderWidget(args) {
+        if (rendered || !window.turnstile || !args || !args.site_key) return;
+        rendered = true;
+        window.turnstile.render("#widget", {
+          sitekey: args.site_key,
+          action: "triage",
+          callback: token => send("streamlit:setComponentValue", token),
+          "expired-callback": () => send("streamlit:setComponentValue", ""),
+          "error-callback": () => send("streamlit:setComponentValue", "")
+        });
+        send("streamlit:setFrameHeight", 72);
+      }
+      window.addEventListener("message", event => {
+        if (!event.data || !event.data.type) return;
+        if (event.data.type === "streamlit:render") {
+          const args = event.data.args;
+          const waitForApi = window.setInterval(() => {
+            if (window.turnstile) {
+              window.clearInterval(waitForApi);
+              renderWidget(args);
+            }
+          }, 100);
+          window.setTimeout(() => window.clearInterval(waitForApi), 15000);
+        }
+      });
+      send("streamlit:componentReady", {apiVersion:1});
+      send("streamlit:setFrameHeight", 72);
+    </script>
+  </body>
+</html>

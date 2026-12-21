@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import ipaddress
 import json
 import os
 from typing import Any
@@ -10,6 +11,8 @@ from dotenv import load_dotenv
 from model_service import ModelCallError, analyze_with_model
 from scope_gate import ScopeStatus, assess_consumer_finance_scope
 from span_evidence_service import SpanEvidenceCallError, extract_span_evidence
+from public_controls import PublicControlError, analysis_lease, controls_enabled, verify_turnstile
+from turnstile_widget import turnstile_widget
 
 from triage import (
     ComplaintAnalysis,
@@ -68,6 +71,29 @@ def show_list_editor(title: str, values: list[str], key: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+def perform_analysis(complaint_text: str) -> tuple[ComplaintAnalysis, str, str]:
+    result = analyze_with_model(complaint_text)
+    selected_mode = EVIDENCE_MODE if EVIDENCE_MODE in {"inline", "span"} else "span"
+    mode_warning = ""
+    if selected_mode == "span":
+        try:
+            span_result = extract_span_evidence(complaint_text, result.issue_category)
+            result = result.model_copy(update={"evidence": span_result.evidence})
+        except SpanEvidenceCallError:
+            mode_warning = "Span evidence extraction failed; the inline model evidence was retained."
+            selected_mode = "inline-fallback"
+    return result, selected_mode, mode_warning
+
+
+def public_client_ip() -> str:
+    try:
+        headers = {key.lower(): value for key, value in st.context.headers.items()}
+        value = headers.get("cf-connecting-ip") or st.context.ip_address
+        return str(ipaddress.ip_address(value))
+    except (AttributeError, ValueError, TypeError):
+        raise PublicControlError("Could not identify your connection for the demo usage limits. Please try again later.") from None
+
+
 st.set_page_config(page_title="Complaint Triage Workbench", page_icon="🧾", layout="wide")
 st.title("Complaint Triage Workbench")
 st.caption("AI-assisted first review of consumer-finance complaints. A human reviewer checks every suggestion.")
@@ -105,56 +131,67 @@ if scope and scope.status == ScopeStatus.OUT_OF_SCOPE:
 elif scope and scope.status == ScopeStatus.NEEDS_CONTEXT:
     st.info("Please add consumer-finance context before analysis—for example, the bank or company, account, card, fee, payment, transfer, loan, credit report, or suspected financial fraud. This text was not sent to the model.")
 
+turnstile_token = ""
+if controls_enabled():
+    turnstile_site_key = os.getenv("TURNSTILE_SITE_KEY", "")
+    st.info("Public demo limits: 3 analyses per 10 minutes and 20 per day per IP, 100 per day globally, with up to 2 analyses running at once.")
+    if turnstile_site_key:
+        st.caption("Complete the verification before requesting a live model analysis.")
+        challenge_revision = int(st.session_state.get("turnstile_revision", 0))
+        turnstile_token = turnstile_widget(turnstile_site_key, key=f"turnstile_{challenge_revision}")
+
 if st.button("Analyse complaint", type="primary", disabled=not complaint.strip() or len(complaint) > MAX_COMPLAINT_CHARS or (scope is not None and scope.status != ScopeStatus.IN_SCOPE)):
     clear_case_outputs()
-    with st.spinner("Analysing with GLM 5.3 Flash via OpenRouter…"):
-        try:
-            result = analyze_with_model(complaint.strip())
-            selected_mode = EVIDENCE_MODE if EVIDENCE_MODE in {"inline", "span"} else "span"
-            mode_warning = ""
-            if selected_mode == "span":
-                try:
-                    span_result = extract_span_evidence(complaint.strip(), result.issue_category)
-                    result = result.model_copy(update={"evidence": span_result.evidence})
-                except SpanEvidenceCallError:
-                    mode_warning = "Span evidence extraction failed; the inline model evidence was retained."
-                    selected_mode = "inline-fallback"
-            st.session_state["triage_result"] = _analysis_to_state(result, complaint.strip(), selected_mode)
-            st.session_state["analysis_revision"] = int(st.session_state.get("analysis_revision", 0)) + 1
-            st.session_state["triage_result"]["review_revision"] = st.session_state["analysis_revision"]
-            if mode_warning:
-                st.session_state["triage_result"]["evidence_mode_warning"] = mode_warning
-            st.session_state["triage_complaint"] = complaint.strip()
-        except ModelCallError as exc:
-            st.session_state.pop("triage_result", None)
-            if exc.code == "schema_validation_error":
-                fields = sorted({str(item["field"]) for item in exc.validation_issues})
-                detail = f" Affected fields: {', '.join(fields)}." if fields else ""
-                st.error("The model response did not match the required fields." + detail + " Treat this case as manual review.")
-            elif exc.code == "invalid_json":
-                st.error("The model response was not valid JSON. Treat this case as manual review.")
-            elif exc.code == "empty_content":
-                st.error("The model returned no response content. No analysis was produced.")
-            elif exc.code == "output_truncated":
-                st.error("The model response reached its output limit and may be incomplete. Treat this case as manual review.")
-            elif exc.code == "provider_filtered_output":
-                st.error("The provider did not return an analysis for this request.")
-            elif exc.code == "provider_auth_error":
-                st.error("OpenRouter rejected authentication. Check the API key configuration.")
-            elif exc.code == "provider_rate_limited":
-                st.error("OpenRouter rate-limited the request. Wait before trying again.")
-            elif exc.code == "provider_timeout":
-                st.error("The OpenRouter request timed out.")
-            elif exc.code == "provider_connection_error":
-                st.error("Could not connect to OpenRouter. Check the network connection.")
-            elif exc.code == "missing_api_key":
-                st.error("The OpenRouter API key is not configured in the project .env file.")
-            else:
-                st.error("The OpenRouter request failed. Check the request configuration and try again.")
-        except Exception:
-            # Provider exceptions can contain request details. Do not echo them into the app.
-            st.session_state.pop("triage_result", None)
-            st.error("The analysis could not be completed. Treat this case as manual review.")
+    try:
+        client_ip = public_client_ip() if controls_enabled() else "127.0.0.1"
+        if controls_enabled() and not verify_turnstile(turnstile_token, client_ip):
+            raise PublicControlError("Complete the Cloudflare verification before analysis. If it has expired, refresh the challenge and try again.")
+        lease = analysis_lease(client_ip) if controls_enabled() else None
+        if lease is None:
+            from contextlib import nullcontext
+            lease = nullcontext()
+        with lease, st.spinner("Analysing with GLM 5.3 Flash via OpenRouter…"):
+            result, selected_mode, mode_warning = perform_analysis(complaint.strip())
+        if controls_enabled():
+            st.session_state["turnstile_revision"] = int(st.session_state.get("turnstile_revision", 0)) + 1
+        st.session_state["triage_result"] = _analysis_to_state(result, complaint.strip(), selected_mode)
+        st.session_state["analysis_revision"] = int(st.session_state.get("analysis_revision", 0)) + 1
+        st.session_state["triage_result"]["review_revision"] = st.session_state["analysis_revision"]
+        if mode_warning:
+            st.session_state["triage_result"]["evidence_mode_warning"] = mode_warning
+        st.session_state["triage_complaint"] = complaint.strip()
+    except PublicControlError as exc:
+        st.error(str(exc))
+    except ModelCallError as exc:
+        st.session_state.pop("triage_result", None)
+        if exc.code == "schema_validation_error":
+            fields = sorted({str(item["field"]) for item in exc.validation_issues})
+            detail = f" Affected fields: {', '.join(fields)}." if fields else ""
+            st.error("The model response did not match the required fields." + detail + " Treat this case as manual review.")
+        elif exc.code == "invalid_json":
+            st.error("The model response was not valid JSON. Treat this case as manual review.")
+        elif exc.code == "empty_content":
+            st.error("The model returned no response content. No analysis was produced.")
+        elif exc.code == "output_truncated":
+            st.error("The model response reached its output limit and may be incomplete. Treat this case as manual review.")
+        elif exc.code == "provider_filtered_output":
+            st.error("The provider did not return an analysis for this request.")
+        elif exc.code == "provider_auth_error":
+            st.error("OpenRouter rejected authentication. Check the API key configuration.")
+        elif exc.code == "provider_rate_limited":
+            st.error("OpenRouter rate-limited the request. Wait before trying again.")
+        elif exc.code == "provider_timeout":
+            st.error("The OpenRouter request timed out.")
+        elif exc.code == "provider_connection_error":
+            st.error("Could not connect to OpenRouter. Check the network connection.")
+        elif exc.code == "missing_api_key":
+            st.error("The OpenRouter API key is not configured in the project .env file.")
+        else:
+            st.error("The OpenRouter request failed. Check the request configuration and try again.")
+    except Exception:
+        # Provider exceptions can contain request details. Do not echo them into the app.
+        st.session_state.pop("triage_result", None)
+        st.error("The analysis could not be completed. Treat this case as manual review.")
 
 state = st.session_state.get("triage_result")
 if state:

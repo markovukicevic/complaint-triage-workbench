@@ -49,4 +49,4 @@ Text is sent to OpenRouter only after the user clicks **Analyse complaint** and 
 
 ## Technical choices
 
-Approved: Streamlit, Python 3.13.15, Pydantic, JSONL fixtures, OpenAI-compatible SDK access through OpenRouter, and GLM 5.3 Flash. Exact installed package versions are recorded in `requirements-lock.txt`. Public deployment, Consumer Financial Protection Bureau data sampling/redaction, and persistent storage remain out of scope for this local milestone.
+Approved: Streamlit, Python 3.13.15, Pydantic, JSONL fixtures, OpenAI-compatible SDK access through OpenRouter, and GLM 5.3 Flash. Exact installed package versions are recorded in `requirements-lock.txt`. A guarded public deployment package is prepared but has not been published or deployed; see `deploy/DEPLOYMENT.md`. Consumer Financial Protection Bureau data sampling/redaction and persistent complaint storage remain out of scope.

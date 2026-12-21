@@ -1,0 +1,26 @@
+services:
+  complaint-triage:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: complaint-triage:local
+    container_name: complaint-triage
+    restart: unless-stopped
+    env_file:
+      - /home/marko/.config/complaint-triage/demo.env
+    environment:
+      PUBLIC_ABUSE_CONTROLS: "1"
+      QUOTA_DB_PATH: /var/lib/complaint-triage/quota.sqlite3
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - complaint_triage_quota:/var/lib/complaint-triage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  complaint_triage_quota:
